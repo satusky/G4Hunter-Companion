@@ -24,20 +24,26 @@ import gzip
 import numpy as np
 import pandas as pd
 import csv
-from typing import Iterable, ClassVar
+from typing import Iterable, ClassVar, TypeAlias, Union
 import re
 from collections import defaultdict
 from pybedtools import BedTool
 import logging
+from datetime import datetime
+
 
 logging.basicConfig(level=logging.INFO, 
                     format='%(asctime)s - %(levelname)s - %(message)s')
+
+SequenceInput: TypeAlias = Union[str, tuple[str, str], Iterable[tuple[str, str]]]
 
 @attr.s(slots=True)
 class G4Hunter:
 
     outdir: str = field(default=None, init=True)
+    outfile_prefix: str = field(default=None, init=True)
     outfile: str = field(default=None, init=False)
+    message_str: str = field(default=None, init=False)
     # pG4s G4Hunter Parameters
     window_size: int = field(converter=int, validator=attrs.validators.ge(0), default=25, init=True, repr=True)
     min_score: float = field(converter=float, validator=attrs.validators.ge(0.0), default=1.5, init=True, repr=True)
@@ -120,24 +126,44 @@ class G4Hunter:
         if strand == "Watson":
             return "+"
         raise ValueError(f"Invalid strand name: `{strand}`.")
+    
+    def parse_input(self, sequence_input: SequenceInput):
+        self.set_output_strs(sequence_input)
+        if isinstance(sequence_input, str):
+            return G4Hunter.parse_fasta(sequence_input)
+        
+        if isinstance(sequence_input, tuple):
+            sequence_input = [sequence_input]
+        return sequence_input
+    
+    def set_output_strs(self, sequence_input: SequenceInput) -> None:
+        if isinstance(sequence_input, str):
+            self.outfile_prefix = G4Hunter.extract_accession_id(sequence_input)
+            self.message_str = sequence_input
+            return
+        
+        if self.outfile_prefix is None:
+            self.outfile_prefix = datetime.now().strftime("%Y-%m-%d-%H:%M:%S")
+        if isinstance(sequence_input, tuple):
+            sequence_input = [sequence_input]
+        self.message_str = f"{len(sequence_input)} sequences"
 
-    def extract_consensus_pG4s(self, accession: str, save_output: bool = True) -> pd.DataFrame:
+    def extract_consensus_pG4s(self, sequence_input: SequenceInput, save_output: bool = True) -> pd.DataFrame:
         results_df = []
-        for seqID, seq in G4Hunter.parse_fasta(accession):
+        for seqID, seq in self.parse_input(sequence_input):
             results = self._extract_consensus_pG4s(seq)
             results.loc[:, "seqID"] = seqID
             results_df.append(results)
         results_df = pd.concat(results_df, ignore_index=True)
         if save_output:
-            accession_id = G4Hunter.extract_accession_id(accession)
-            consensus_outfile = self.outdir / f"{accession_id}_pG4s.consensus.tsv"
+            consensus_outfile = self.outdir / f"{self.outfile_prefix}_pG4s.consensus.tsv"
             print(colored(f"Outsourcing pG4s consensus motifs results to: ➡️  {self.outfile}", "green"))
             results_df.to_csv(consensus_outfile, 
                               sep="\t", 
                               mode="w", 
                               header=True, 
                               index=False)
-            print(colored(f"Finished processing {accession}. Results written to {self.outfile}", "green"))
+            print(colored(f"Finished processing {self.message_str}. Results written to {self.outfile}", "green"))
         return results_df
     
     def _extract_consensus_pG4s(self, seq: str) -> dict[str, list]:
@@ -173,22 +199,22 @@ class G4Hunter:
                 results[key] = [results[key][i] for i in sorted_indices]
         return results
     
-    def extract_direct_repeats(self, accession: str, save_output: bool = True) -> pd.DataFrame:
+    def extract_direct_repeats(self, sequence_input: SequenceInput, save_output: bool = True) -> pd.DataFrame:
         results_df = []
-        for seqID, seq in G4Hunter.parse_fasta(accession):
+        for seqID, seq in self.parse_input(sequence_input):
             results = self._extract_direct_repeats(seq, return_frame=True)
             results.loc[:, "seqID"] = seqID
             results_df.append(results)
         results_df = pd.concat(results_df, ignore_index=True)
         if save_output:
-            outfile = self.outdir / f"{G4Hunter.extract_accession_id(accession)}_pG4s.direct_repeats.tsv"
+            outfile = self.outdir / f"{self.outfile_prefix}_pG4s.direct_repeats.tsv"
             print(colored(f"Outsourcing direct repeat results to: ➡️  {self.outfile}", "green"))
             results_df.to_csv(outfile, 
                               sep="\t", 
                               mode="w", 
                               header=True, 
                               index=False)
-            print(colored(f"Finished processing {accession}. Results written to {self.outfile}", "green"))
+            print(colored(f"Finished processing {self.message_str}. Results written to {self.outfile}", "green"))
         return results_df
 
     def _extract_direct_repeats(self, seq: str, return_frame: bool = False) -> dict[str, list]:
@@ -334,7 +360,7 @@ class G4Hunter:
             logging.info(f"Merged regions saved to {self.outfile}")
         return merged_g4_sequences
     
-    def run(self, infile: str, 
+    def run(self, sequence_input: SequenceInput, 
             parse_consensus: bool = False,
             merge_sequences: bool = False) -> list[float]:
         """
@@ -352,10 +378,10 @@ class G4Hunter:
         Returns:
             list[float]: List of G4 scores for extracted sequences
         """
-        accession_id = G4Hunter.extract_accession_id(infile)
-        self.outfile = self.outdir / f"{accession_id}_pG4s.g4_hunter.tsv"
-        consensus_outfile = self.outdir / f"{accession_id}_pG4s.consensus.tsv"
-        # direct_outfile = self.outdir / f"{accession_id}_pG4s.direct_repeats.tsv"
+        self.set_output_strs(sequence_input)
+        self.outfile = self.outdir / f"{self.outfile_prefix}_pG4s.g4_hunter.tsv"
+        consensus_outfile = self.outdir / f"{self.outfile_prefix}_pG4s.consensus.tsv"
+        # direct_outfile = self.outdir / f"{self.outfile_prefix}_pG4s.direct_repeats.tsv"
         if parse_consensus:
             consensus_fout = open(consensus_outfile, "w", encoding="UTF-8")
             consensus_writer = csv.DictWriter(consensus_fout, 
@@ -370,7 +396,7 @@ class G4Hunter:
         with self.outfile.open("w", encoding="UTF-8") as fout:
             writer = csv.DictWriter(fout, delimiter="\t", fieldnames=G4Hunter.FIELDNAMES)
             writer.writeheader()
-            for seqID, seq in self.parse_fasta(infile):
+            for seqID, seq in self.parse_input(sequence_input):
                 if parse_consensus and consensus_writer:
                     # Extract consensus pG4s
                     results = self._extract_consensus_pG4s(seq)
@@ -407,8 +433,8 @@ class G4Hunter:
             self.merge_overlapping_regions(save_file=True)
         if consensus_fout:
             consensus_fout.close()
-            print(colored(f"Finished processing {infile}. Consensus results written to {consensus_outfile}", "green"))
-        print(colored(f"Finished processing {infile}. Results written to {self.outfile}", "green"))
+            print(colored(f"Finished processing {self.message_str}. Consensus results written to {consensus_outfile}", "green"))
+        print(colored(f"Finished processing {self.message_str}. Results written to {self.outfile}", "green"))
         return MSCORE
 
     @staticmethod 
@@ -602,6 +628,7 @@ if __name__ == "__main__":
     parser.add_argument("--merge_sequences", type=int, default=0, choices=[0, 1],
                         help="Merge overlapping sequences in output (0=no, 1=yes, default:)")
     parser.add_argument("--outdir", type=str, default="G4_results", help="Output directory for results files")
+    parser.add_argument("--outfile_prefix", type=str, help="Optional prefix for output files")
     args = parser.parse_args()
     outdir = Path(args.outdir).resolve()
     outdir.mkdir(exist_ok=True)
@@ -615,7 +642,8 @@ if __name__ == "__main__":
                       regex_multiplicity=args.regex_multiplicity,
                       window_size=args.window_size,
                       min_score=args.min_score,
-                      outdir=outdir)
+                      outdir=outdir,
+                      outfile_prefix=args.outfile_prefix)
     results_df = hunter.run(args.infile, 
                             parse_consensus=bool(args.parse_consensus),
                             merge_sequences=bool(args.merge_sequences))
